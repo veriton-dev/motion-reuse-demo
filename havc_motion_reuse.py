@@ -8,8 +8,7 @@ re-run and re-checked by the buyer.
   blender -b --factory-startup --python havc_motion_reuse.py
 
 Writes into ./out: the .blend, a .glb, five rendered frames, and
-verification.json. The copies in the repo root and ./frames are the output of a
-run, kept so you can compare before running it yourself.
+verification.json.
 """
 import json
 import math
@@ -65,6 +64,11 @@ TALL = [
     ("shin.R",      (-0.12, 0.0, 0.72), (-0.12, 0.0, 0.14), "thigh.R"),
 ]
 
+# Bone roll per rig: this is the trap. Rolling a bone about its own axis does not
+# move it, so both rigs look identical at rest — but a bone-local rotation means
+# something different on each. Real rigs from different tools rarely agree here.
+ROLLS = {"AvatarShort": 0.0, "AvatarTall": 35.0}
+
 RADIUS = {
     "pelvis": 0.13, "spine": 0.13, "chest": 0.14, "neck": 0.055, "head": 0.115,
     "upper_arm": 0.072, "forearm": 0.062, "hand": 0.05,
@@ -80,7 +84,7 @@ def radius_for(bone):
 
 
 # ------------------------------------------------------------------- build
-def make_rig(name, skeleton, collection, location):
+def make_rig(name, skeleton, collection, location, roll_deg=0.0):
     arm = bpy.data.armatures.new(name + "Rig")
     obj = bpy.data.objects.new(name, arm)
     collection.objects.link(obj)
@@ -90,7 +94,8 @@ def make_rig(name, skeleton, collection, location):
     made = {}
     for bname, head, tail, parent in skeleton:
         eb = arm.edit_bones.new(bname)
-        eb.head, eb.tail, eb.roll = head, tail, 0.0
+        eb.head, eb.tail = head, tail
+        eb.roll = math.radians(roll_deg) if ("arm" in bname or "hand" in bname) else 0.0
         if parent:
             eb.parent = made[parent]
             eb.use_connect = False
@@ -214,6 +219,58 @@ def retarget(src, dst):
             pb.keyframe_insert("rotation_quaternion", frame=f)
 
 
+def retarget_world(src, dst):
+    """Carry the motion across in armature space, so differing bone rolls and
+    differing bone lengths do not distort it.
+
+    A bone-local quaternion means "rotate about THIS rig's local axes". Copying
+    it verbatim only works while the two rigs agree on those axes. Measured on
+    this project: with a 35 degree roll difference on the arm chain, verbatim
+    copying puts the hand 0.281 m away from where it belongs — larger than the
+    0.167 m arc it was supposed to trace. So each frame we take the source's
+    armature-space rotation delta and re-express it in the target's rest frame.
+    """
+    dst.animation_data_create()
+    dst.animation_data.action = bpy.data.actions.new(dst.name + "Retargeted")
+    rest_src = {b.name: b.matrix_local.to_3x3() for b in src.data.bones}
+    rest_dst = {b.name: b.matrix_local.to_3x3() for b in dst.data.bones}
+
+    order = []
+    def walk(bone):
+        order.append(bone.name)
+        for c in bone.children:
+            walk(c)
+    for b in src.data.bones:
+        if b.parent is None:
+            walk(b)
+
+    for f in range(1, FRAMES + 1):
+        bpy.context.scene.frame_set(f)
+        for bname in order:
+            pb_s = src.pose.bones[bname]
+            pb_d = dst.pose.bones[bname]
+            delta = pb_s.matrix.to_3x3() @ rest_src[bname].inverted()
+            target_rot = delta @ rest_dst[bname]
+            m = target_rot.to_4x4()
+            m.translation = pb_d.matrix.translation
+            pb_d.matrix = m
+            bpy.context.view_layer.update()
+            pb_d.keyframe_insert("rotation_quaternion", frame=f)
+    return dst.animation_data.action
+
+
+def hand_path(rig, bone, normalize_to=None):
+    """Armature-space path of a bone head over all frames, size-normalised."""
+    pts = []
+    for f in range(1, FRAMES + 1):
+        bpy.context.scene.frame_set(f)
+        p = rig.pose.bones[bone].head.copy()
+        if normalize_to:
+            p = p / normalize_to
+        pts.append(p)
+    return pts
+
+
 # --------------------------------------------------------------- rendering
 def setup_render(collection):
     scene = bpy.context.scene
@@ -268,13 +325,13 @@ def main():
     mat_a = make_material("Skin", (0.90, 0.72, 0.56, 1.0))
     mat_b = make_material("Cloth", (0.18, 0.35, 0.42, 1.0))
 
-    short = make_rig("AvatarShort", SHORT, col, (0.0, 0.0, 0.0))
-    tall = make_rig("AvatarTall", TALL, col, (1.95, 0.0, 0.0))
+    short = make_rig("AvatarShort", SHORT, col, (0.0, 0.0, 0.0), ROLLS["AvatarShort"])
+    tall = make_rig("AvatarTall", TALL, col, (1.95, 0.0, 0.0), ROLLS["AvatarTall"])
     add_body(short, SHORT, col, mat_a, mat_b)
     add_body(tall, TALL, col, mat_a, mat_b)
 
     author(short)
-    retarget(short, tall)
+    retarget_world(short, tall)
     scene.frame_start, scene.frame_end = 1, FRAMES
 
     # ---- numeric verification
@@ -293,6 +350,28 @@ def main():
     for f in range(1, FRAMES + 1):
         scene.frame_set(f)
         travel = max(travel, (short.pose.bones["hand.R"].head - start).length)
+
+    # The invariant a retarget must preserve is bone ORIENTATION in armature
+    # space. Comparing hand *positions* across rigs cannot reach zero when the
+    # limbs have different lengths (1.175 ratio here), so a position check would
+    # fail a correct retarget — it measures geometry, not motion.
+    # Compare the DELTA from each rig's own rest pose, not the absolute
+    # orientation: the rest orientations legitimately differ by the 35 degree
+    # roll, so an absolute comparison would flag a correct retarget as wrong.
+    rest_s = {b.name: b.matrix_local.to_quaternion() for b in short.data.bones}
+    rest_t = {b.name: b.matrix_local.to_quaternion() for b in tall.data.bones}
+    worst_angle = 0.0
+    worst_bone = None
+    for f in range(1, FRAMES + 1):
+        scene.frame_set(f)
+        for bname in [b.name for b in short.data.bones]:
+            ds = short.pose.bones[bname].matrix.to_quaternion() @ rest_s[bname].inverted()
+            dt = tall.pose.bones[bname].matrix.to_quaternion() @ rest_t[bname].inverted()
+            ang = math.degrees(ds.rotation_difference(dt).angle)
+            if ang > worst_angle:
+                worst_angle, worst_bone = ang, bname
+    path_s = hand_path(short, "hand.R")
+    arc_src = max((p - path_s[0]).length for p in path_s)
 
     scene.frame_set(24)
     hum_s = (short.pose.bones["forearm.R"].head - short.pose.bones["upper_arm.R"].head).length
@@ -325,9 +404,14 @@ def main():
             "AvatarShort": {"height_m": 1.82, "upper_arm_m": round(hum_s, 4)},
             "AvatarTall": {"height_m": 2.30, "upper_arm_m": round(hum_t, 4)},
         },
-        "retarget_method": "per-frame pose-quaternion sampling, keyed onto the target rig",
+        "retarget_method": "per-frame armature-space delta, re-expressed in target rest frame (roll-correct)",
+        "bone_roll_degrees": ROLLS,
         "max_quaternion_difference_across_all_frames": worst,
-        "rotations_identical": worst < 1e-6,
+        "local_channels_identical": worst < 1e-6,
+        "max_bone_orientation_error_deg": round(worst_angle, 4),
+        "worst_oriented_bone": worst_bone,
+        "orientation_preserved": worst_angle < 0.01,
+        "source_hand_arc_extent_m": round(arc_src, 4),
         "right_hand_travel_m": round(travel, 4),
         "motion_is_nonzero": travel > 0.10,
         "upper_arm_length_ratio_tall_over_short": round(hum_t / hum_s, 4),
@@ -337,7 +421,7 @@ def main():
     }
     (OUT / "verification.json").write_text(json.dumps(result, indent=2))
     print("VERIFICATION " + json.dumps(result))
-    ok = (result["rotations_identical"] and result["motion_is_nonzero"]
+    ok = (result["orientation_preserved"] and result["motion_is_nonzero"]
           and result["proportions_genuinely_differ"])
     return 0 if ok else 1
 

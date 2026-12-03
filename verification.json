@@ -12,13 +12,21 @@
       "upper_arm_m": 0.2973
     }
   },
-  "retarget_method": "per-frame pose-quaternion sampling, keyed onto the target rig",
-  "max_quaternion_difference_across_all_frames": 0.0,
-  "rotations_identical": true,
+  "retarget_method": "per-frame armature-space delta, re-expressed in target rest frame (roll-correct)",
+  "bone_roll_degrees": {
+    "AvatarShort": 0.0,
+    "AvatarTall": 35.0
+  },
+  "max_quaternion_difference_across_all_frames": 0.338895857,
+  "local_channels_identical": false,
+  "max_bone_orientation_error_deg": 0.0,
+  "worst_oriented_bone": null,
+  "orientation_preserved": true,
+  "source_hand_arc_extent_m": 0.1838,
   "right_hand_travel_m": 0.1838,
   "motion_is_nonzero": true,
   "upper_arm_length_ratio_tall_over_short": 1.1753,
-  "same_pose_hand_offset_between_rigs_m": 0.4679,
+  "same_pose_hand_offset_between_rigs_m": 0.4693,
   "proportions_genuinely_differ": true,
   "rendered_frames": [
     1,
