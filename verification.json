@@ -1,0 +1,30 @@
+{
+  "blender": "5.0.1",
+  "frames": 48,
+  "bones_per_rig": 16,
+  "rigs": {
+    "AvatarShort": {
+      "height_m": 1.82,
+      "upper_arm_m": 0.253
+    },
+    "AvatarTall": {
+      "height_m": 2.3,
+      "upper_arm_m": 0.2973
+    }
+  },
+  "retarget_method": "per-frame pose-quaternion sampling, keyed onto the target rig",
+  "max_quaternion_difference_across_all_frames": 0.0,
+  "rotations_identical": true,
+  "right_hand_travel_m": 0.1838,
+  "motion_is_nonzero": true,
+  "upper_arm_length_ratio_tall_over_short": 1.1753,
+  "same_pose_hand_offset_between_rigs_m": 0.4679,
+  "proportions_genuinely_differ": true,
+  "rendered_frames": [
+    1,
+    7,
+    13,
+    19,
+    25
+  ]
+}
